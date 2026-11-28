@@ -214,8 +214,12 @@ What they add:
 - It corrects with voltage only at a steady, light discharge at least 2 hours
   after charging, compensated at 0.2 ohm:
   - in the knee, below ~13.06 V, as a measurement;
-  - on the plateaus, only as bounds: the upper plateau means at least
-    11.8 Ah left, the lower one at most 11.0 Ah.
+  - above the knee, only as hard limits on a one-sided bound: anywhere above
+    it means at least 4.85 Ah left, the upper plateau at least 11.8 Ah, the
+    step between the plateaus at most 12.5 Ah, the lower plateau at most
+    11.0 Ah. These come from discharges. After a charge the voltage sits
+    higher: on 2026-11-27 it was in the step at 5-8 Ah left. So a voltage
+    ceiling holds then, and a floor may not; the step gets none.
 - It learns capacity from each stretch between full and the knee, in either
   direction.
 - It saves its state to flash every 10 minutes. After a reset it picks up
