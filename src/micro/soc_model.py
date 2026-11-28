@@ -15,9 +15,10 @@ from the cycles in docs/battery/README.md:
 - Full: 14.1 V or more with under 0.5 A going in, or the Victron in float.
 - Voltage corrects the count only at steady, light discharge, at least
   QUIET_MS after any charging, and is compensated for the battery's ~0.2 ohm:
-  in the final knee (below ~13.06 V) as a measurement, and on the two plateaus
-  as a bound (the upper plateau means at least ~11.5 Ah left; the lower one at
-  most ~10.5).
+  in the final knee (below ~13.06 V) as a measurement, and above it as hard
+  limits (anywhere above the knee means at least ~4.9 Ah left, the upper
+  plateau at least 11.8; the step between the plateaus at most 12.5, the lower
+  plateau at most 11.0).
 - The charge left is reported to the Victron's 12.0 V load cut-off, so 0%
   means the load output is about to turn off.
 - Capacity is learned from each full-to-knee or knee-to-full stretch.
@@ -26,10 +27,15 @@ from the cycles in docs/battery/README.md:
   output stays on under a discharge it is above it: that sets a floor. A
   floor reached at a low point is carried up by any charging that follows. While
   the board is down, the battery can only lose charge, so the state saved
-  before a reset sets a ceiling. Both limits travel with the count and loosen
-  at its error rate. The reported charge is the estimate's mean and standard
-  deviation once cut to these limits; the Gaussian underneath is left alone, so
-  a limit that holds for hours is never counted again and again as new news.
+  before a reset sets a ceiling. The voltage bounds above the knee raise the
+  floor or lower the ceiling the same way. Where a new limit crosses an older
+  one, the older one moves out of its way: where they meet, the charge is
+  about there, and both are a little off. Both limits travel with the count
+  and loosen at its error rate. The reported charge is the estimate's mean and
+  standard deviation once cut to these limits; the Gaussian underneath is left
+  alone, so a limit that holds for hours is never counted again and again as
+  new news. It takes in the limits only when they're dropped (a gap in the
+  readings) or saved for a reset.
   The board is down only when someone unplugs it, so charging while it's down
   isn't expected; a voltage landmark far above the ceiling, or a full charge,
   drops the ceiling.
@@ -102,16 +108,25 @@ KNEE = (
     (13.03, 4.85, 1.0),
     (13.06, 5.25, 1.2),
 )
-# Plateaus, as bounds: at or above UPPER_PLATEAU_V at least UPPER_MIN_AH is
-# left; between the knee's top and LOWER_PLATEAU_V at most LOWER_MAX_AH. The
-# step between them (~13.14-13.25 V compensated) sits at 10-12 Ah: both
-# run-downs leave the upper plateau at ~12.1 Ah and the step at 9.9-10.4.
+# Plateaus, as hard limits: at or above UPPER_PLATEAU_V at least UPPER_MIN_AH
+# is left; below it, in the step, at most STEP_MAX_AH; between the knee's top
+# and LOWER_PLATEAU_V at most LOWER_MAX_AH. Both run-downs leave the upper
+# plateau at ~12.1 Ah and the step at 9.9-10.4, so each limit has 0.3-0.6 Ah
+# to spare. These are discharge curves: after a charge the voltage sits higher
+# (on 2026-11-27, 0.1 V into the step at 5-8 Ah, even 3 Ah into the discharge
+# that followed), so a ceiling from a low voltage holds then, and a floor from
+# a high one may not. The step gets no floor for that reason.
 UPPER_PLATEAU_V = 13.25
 UPPER_MIN_AH = 11.8
 LOWER_PLATEAU_V = 13.14
 LOWER_MAX_AH = 11.0
-PLATEAU_SD_AH = 1.0
-KNEE_TOP_AH = KNEE[-1][1]    # above the knee, at least this much is left
+STEP_MAX_AH = 12.5
+# Anywhere above the knee, at least its next-to-top point is left: 0.4 Ah under
+# the top's own 5.25, which the run-downs reached within ~0.3.
+KNEE_FLOOR_AH = KNEE[-2][1]
+# A voltage limit within this many standard deviations of the estimate is
+# shaping it, so it becomes the estimate's basis.
+BOUND_BASIS_SDS = 2.0
 
 # While the load output stays on under a discharge, the Victron hasn't cut it
 # at 12.0 V, so the charge left is at least about zero (the knee's own error at
@@ -124,6 +139,11 @@ FLOOR_SETTLE_MS = 600000
 EMPTY_LIMIT_AH = -0.5
 # A ceiling from a restored state sits this many standard deviations above it.
 CEILING_SDS = 3.0
+# Floor and ceiling are never closer than this: each is off by a few tenths.
+LIMIT_MIN_GAP_AH = 0.5
+# A new limit crossing an older one by less than this pushes it along; by more,
+# the older one's premise failed and it goes.
+LIMIT_CROSS_AH = 1.0
 # A landmark this many of its standard deviations past a limit drops the limit.
 LIMIT_CONFLICT_SDS = 3.0
 
@@ -259,13 +279,21 @@ class SocModel:
         """The Gaussian estimate's mean, before the hard limits."""
         return self.q_mas_ / MAS_PER_AH
 
-    def _limited(self):
+    def _limits(self):
+        """(lo, hi) Ah the estimate is cut to."""
         # The floor is at least the empty limit once a reading has come in.
         lo = EMPTY_LIMIT_AH if self.floor_mas_ is None else self.floor_mas_ / MAS_PER_AH
         # Never above full, give or take a full charge's own error.
         hi = self.capacity_ah + CEILING_SDS * FULL_SD_AH
         if self.ceiling_mas_ is not None and lo <= self.ceiling_mas_ / MAS_PER_AH < hi:
             hi = self.ceiling_mas_ / MAS_PER_AH
+            if hi - lo < LIMIT_MIN_GAP_AH:
+                mid = (lo + hi) / 2
+                lo, hi = mid - LIMIT_MIN_GAP_AH / 2, mid + LIMIT_MIN_GAP_AH / 2
+        return lo, hi
+
+    def _limited(self):
+        lo, hi = self._limits()
         return cut_to(self.mean_ah, self.var_ ** 0.5, lo, hi)
 
     @property
@@ -283,8 +311,8 @@ class SocModel:
     def report(self):
         q, sd = self._limited()
         cap = self.capacity_ah
-        lo = 0.0 if self.floor_mas_ is None else max(0.0, self.floor_mas_ / MAS_PER_AH)
-        hi = cap if self.ceiling_mas_ is None else min(cap, self.ceiling_mas_ / MAS_PER_AH)
+        lo, hi = self._limits()
+        lo, hi = max(0.0, lo), min(cap, hi)
         return {
             "soc": min(1.0, max(0.0, q / cap)),
             "cap": q,
@@ -316,8 +344,11 @@ class SocModel:
                 # No readings for a while: assume only the hidden draw, and
                 # widen the estimate for whatever else happened.
                 self._count(-HIDDEN_DRAW_A, dt)
+                # Anything may have happened, so the limits go; what they had
+                # shown is kept in the estimate itself, once.
+                self._fold_limits()
                 self._widen(GAP_SD_A * dt / 3600000.0)
-                self.floor_mas_ = self.ceiling_mas_ = None   # anything may have happened
+                self.floor_mas_ = self.ceiling_mas_ = None
                 self.loaded_since_ = None
                 self.v_ema_, self.i_ema_ = volts, i
             elif dt > 0:
@@ -367,6 +398,14 @@ class SocModel:
             if self.ceiling_mas_ is not None:
                 self.ceiling_mas_ += whole + err
 
+    def _fold_limits(self):
+        """Replace the Gaussian with the limited estimate, before the limits
+        are dropped."""
+        if self.q_mas_ is not None:
+            q, sd = self._limited()
+            self.q_mas_ = int(q * MAS_PER_AH)
+            self.var_ = sd * sd
+
     def _widen(self, sd_ah):
         if self.q_mas_ is not None:
             sd = self.var_ ** 0.5 + sd_ah
@@ -406,7 +445,35 @@ class SocModel:
         if self.floor_mas_ is None or self.floor_mas_ < floor:
             self.floor_mas_ = floor
         if self.ceiling_mas_ is not None and self.floor_mas_ > self.ceiling_mas_:
-            self.ceiling_mas_ = None   # the floor is the better founded of the two
+            self.ceiling_mas_ = self._crossed(self.floor_mas_, self.ceiling_mas_)
+
+    def _lower_ceiling(self, ah):
+        ceiling = int(ah * MAS_PER_AH)
+        if self.ceiling_mas_ is None or self.ceiling_mas_ > ceiling:
+            self.ceiling_mas_ = ceiling
+        if self.floor_mas_ is not None and self.floor_mas_ > self.ceiling_mas_:
+            self.floor_mas_ = self._crossed(self.ceiling_mas_, self.floor_mas_)
+
+    @staticmethod
+    def _crossed(new_mas, old_mas):
+        """Where an older limit goes when a newer one crosses it: out of the
+        way, or gone."""
+        return new_mas if abs(new_mas - old_mas) <= LIMIT_CROSS_AH * MAS_PER_AH else None
+
+    def _voltage_bound(self, floor_ah=None, ceiling_ah=None):
+        """A one-sided voltage landmark: a hard limit, never a measurement, so
+        it leaves an estimate well inside it alone and doesn't narrow the far
+        side."""
+        if floor_ah is not None:
+            self._raise_floor(floor_ah)
+        if ceiling_ah is not None:
+            self._lower_ceiling(ceiling_ah)
+        sd = self.var_ ** 0.5
+        reach = BOUND_BASIS_SDS * sd
+        q = self.mean_ah
+        if (floor_ah is not None and floor_ah > q - reach) or \
+                (ceiling_ah is not None and ceiling_ah < q + reach):
+            self.source = "plateau"
 
     def _clamp(self):
         if self.q_mas_ is None:
@@ -472,7 +539,6 @@ class SocModel:
                 time.ticks_diff(now_ms, self.landmark_ms_) < LANDMARK_EVERY_MS:
             return
         vc = self.v_ema_ - self.i_ema_ * INTERNAL_R
-        q = self.remaining_ah
         knee = knee_lookup(vc)
         if knee is not None:
             ah, sd = knee
@@ -480,16 +546,11 @@ class SocModel:
             if sd <= 0.3:
                 self._learn(ah, "knee")
         elif vc >= UPPER_PLATEAU_V:
-            if q >= UPPER_MIN_AH:
-                return
-            self._measure(UPPER_MIN_AH + PLATEAU_SD_AH / 2, PLATEAU_SD_AH, "plateau")
-        elif vc <= LOWER_PLATEAU_V and q > LOWER_MAX_AH:
-            self._measure(LOWER_MAX_AH - PLATEAU_SD_AH / 2, PLATEAU_SD_AH, "plateau")
-        elif q < KNEE_TOP_AH:
-            # Anywhere above the knee, at least the knee's top is left.
-            self._measure(KNEE_TOP_AH + PLATEAU_SD_AH / 2, PLATEAU_SD_AH, "plateau")
+            self._voltage_bound(floor_ah=UPPER_MIN_AH)
+        elif vc > LOWER_PLATEAU_V:
+            self._voltage_bound(floor_ah=KNEE_FLOOR_AH, ceiling_ah=STEP_MAX_AH)
         else:
-            return
+            self._voltage_bound(floor_ah=KNEE_FLOOR_AH, ceiling_ah=LOWER_MAX_AH)
         self.landmark_ms_ = now_ms
 
     def _learn(self, knee_ah, kind):
@@ -523,7 +584,10 @@ class SocModel:
             # has no time to give. Keep the older save: it has one, and
             # another reset before the clock arrives should come back to it.
             return
-        state = {"v": STORE_VERSION, "q": self.q_mas_, "var": self.var_,
+        # The limited estimate: the floor isn't saved, and a ceiling is
+        # rebuilt from it with the saved one. Applied once, at the restore.
+        q, sd = self._limited()
+        state = {"v": STORE_VERSION, "q": int(q * MAS_PER_AH), "var": sd * sd,
                  "cap": self.capacity_ah, "src": self.source, "hi": self.ceiling_mas_,
                  "t": self.now_utc_() if self.now_utc_ else None}
         tmp = self.store_ + ".tmp"

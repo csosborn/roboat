@@ -422,7 +422,7 @@ def test_after_a_long_downtime_at_empty_the_estimate_stays_near_empty(tmp_path):
         t += 1000
     for _ in range(8 * 60 * 60):
         clock.utc += 1000
-        m2.update(t, 13.08, -0.31, 0, 0.29, None, True)
+        m2.update(t, 13.05, -0.31, 0, 0.29, None, True)   # the lower plateau
         t += 1000
     want = 2.5 * 3.5 * sm.CHARGE_GAIN - 8 * (0.29 + sm.HIDDEN_DRAW_A)
     assert m2.remaining_ah == pytest.approx(want, abs=0.6)
@@ -464,7 +464,7 @@ def test_above_the_knee_at_least_its_top_is_left():
     wide(m, 3.0, 0.5)
     run(m, t, 3 * 60, 13.10, -0.28, logic_a=0.26)    # the lower plateau
     assert m.source == "plateau"
-    assert m.remaining_ah > 3.5
+    assert m.remaining_ah > sm.KNEE_FLOOR_AH
 
 
 def test_a_gap_in_readings_drops_the_limits():
@@ -485,3 +485,130 @@ def test_a_long_absorption_never_lifts_the_estimate_past_full():
     assert m.floor_mas_ <= int(m.capacity_ah * sm.MAS_PER_AH)
     assert m.remaining_ah <= m.capacity_ah + 0.01
     assert m.soc <= 1.0
+
+
+def quiet(model, ah, sd, volts=13.3):
+    """A model long past any charging, holding this estimate."""
+    t = run(model, 0, 1, volts, -0.28, logic_a=0.26)
+    model.charged_at_ = None
+    model.boot_ms_ = t - sm.QUIET_MS
+    wide(model, ah, sd)
+    return t
+
+
+def test_the_plateau_leaves_an_estimate_above_its_bound_alone():
+    # 2026-11-28 00:38Z: a wide estimate whose cut mean sat at the bound, while
+    # its own mean was above it. The bound pulled the mean down 1.2 Ah.
+    m = sm.SocModel(store=None)
+    t = quiet(m, 13.5, 6.2)
+    q0 = m.mean_ah
+    run(m, t, 60, 13.30, -0.28, logic_a=0.26)
+    counted = (0.26 + sm.HIDDEN_DRAW_A) * 1.0
+    assert q0 - m.mean_ah == pytest.approx(counted, abs=0.01)
+    assert m.remaining_ah > 14.0         # the wide estimate, cut at the bound
+    assert m.sd_ah > 1.5
+
+
+def test_a_long_plateau_holds_the_floor_without_narrowing_the_top():
+    m = sm.SocModel(store=None)
+    t = quiet(m, 12.0, 4.0)
+    run(m, t, 12 * 60, 13.30, -0.28, logic_a=0.26)
+    assert m.source == "plateau"
+    assert m.remaining_ah > sm.UPPER_MIN_AH + 1.0
+    assert m.sd_ah > 1.0
+    assert m.report()["cap_min"] >= sm.UPPER_MIN_AH - 0.02
+
+
+def test_a_confident_estimate_well_above_the_bound_keeps_its_basis():
+    m = sm.SocModel(store=None)
+    t = fill(m)
+    m.source = "full"
+    m.charged_at_ = None
+    m.boot_ms_ = t - sm.QUIET_MS
+    run(m, t, 30, 13.30, -0.28, logic_a=0.26)
+    assert m.source == "full"
+    assert m.floor_mas_ is not None      # the limit is there, just not binding
+
+
+def test_the_lower_plateau_sets_a_ceiling():
+    m = sm.SocModel(store=None)
+    t = quiet(m, 14.0, 3.0, volts=13.05)
+    run(m, t, 30, 13.05, -0.28, logic_a=0.26)   # 13.11 V compensated
+    assert m.ceiling_mas_ is not None
+    assert m.remaining_ah < sm.LOWER_MAX_AH
+    assert m.report()["cap_max"] <= sm.LOWER_MAX_AH + 0.01
+    assert m.source == "plateau"
+
+
+def test_a_newer_ceiling_pushes_a_floor_it_crosses_a_little():
+    # The count said too little came out: the plateau's floor, carried down,
+    # is still a little above where the lower plateau puts the battery.
+    m = sm.SocModel(store=None)
+    t = quiet(m, 13.0, 2.0)
+    t = run(m, t, 10, 13.30, -0.28, logic_a=0.26)
+    assert m.floor_mas_ > int(sm.LOWER_MAX_AH * sm.MAS_PER_AH)
+    m.landmark_ms_ = None
+    m.update(t, 13.05, -0.28, 0, 0.26)
+    m.v_ema_ = 13.05                     # straight onto the lower plateau
+    m.landmark_ms_ = None
+    m.update(t + 1000, 13.05, -0.28, 0, 0.26)
+    assert m.ceiling_mas_ == int(sm.LOWER_MAX_AH * sm.MAS_PER_AH)
+    assert m.floor_mas_ == m.ceiling_mas_
+    assert abs(m.remaining_ah - sm.LOWER_MAX_AH) < sm.LIMIT_MIN_GAP_AH / 2
+    assert m.sd_ah > 0.1                 # the limits' own error, not certainty
+    r = m.report()
+    assert r["cap_max"] - r["cap_min"] > 0.2
+
+
+def test_the_upper_plateau_pushes_a_ceiling_the_count_carried_just_below_it():
+    # 2026-11-28 11:49Z in a replay: a ceiling counted down at the Victron's
+    # rate met the plateau's floor. Dropping it jumped the estimate 3 Ah.
+    m = sm.SocModel(store=None)
+    t = quiet(m, 10.0, 6.0)
+    m.ceiling_mas_ = int((sm.UPPER_MIN_AH - 0.02) * sm.MAS_PER_AH)
+    run(m, t, 30, 13.30, -0.28, logic_a=0.26)
+    assert m.ceiling_mas_ is not None
+    assert abs(m.remaining_ah - sm.UPPER_MIN_AH) < 0.3
+
+
+def test_the_step_between_the_plateaus_sets_a_ceiling():
+    m = sm.SocModel(store=None)
+    t = quiet(m, 15.0, 4.0, volts=13.15)
+    run(m, t, 30, 13.15, -0.28, logic_a=0.26)    # 13.21 V compensated
+    assert m.report()["cap_max"] <= sm.STEP_MAX_AH + 0.01
+    assert m.source == "plateau"
+
+
+def test_the_step_after_a_partial_charge_leaves_a_low_estimate_alone():
+    # 2026-11-27 08:40Z: charged from empty to at most ~8 Ah, and 2 h later
+    # 13.21 V compensated, in the step, which on a discharge means ~10-12 Ah.
+    m = sm.SocModel(store=None)
+    t = quiet(m, 8.0, 0.5, volts=13.15)
+    run(m, t, 60, 13.15, -0.28, logic_a=0.26)
+    counted = 0.26 + sm.HIDDEN_DRAW_A
+    assert m.remaining_ah == pytest.approx(8.0 - counted, abs=0.05)
+
+
+def test_a_reset_on_the_plateau_keeps_what_the_floor_showed(tmp_path):
+    path = str(tmp_path / "soc.json")
+    clock = Clock(utc=1_000_000_000_000)
+    m = sm.SocModel(store=path, now_utc=clock)
+    t = quiet(m, 12.0, 4.0)
+    t = run(m, t, 6 * 60, 13.30, -0.28, logic_a=0.26)
+    m.save(t)
+    q, sd = m.remaining_ah, m.sd_ah
+    m2 = sm.SocModel(store=path, now_utc=clock)
+    assert m2.mean_ah == pytest.approx(q, abs=0.001)
+    assert m2.sd_ah == pytest.approx((sd * sd + sm.RESTORE_SD_AH ** 2) ** 0.5, abs=0.3)
+
+
+def test_a_gap_in_readings_keeps_what_the_floor_showed():
+    m = sm.SocModel(store=None)
+    t = quiet(m, 12.0, 4.0)
+    t = run(m, t, 6 * 60, 13.30, -0.28, logic_a=0.26)
+    q = m.remaining_ah
+    m.landmark_ms_ = t + 2 * MIN          # no plateau reading just yet
+    m.update(t + 2 * MIN, 13.30, -0.28, 0, 0.26)
+    assert m.floor_mas_ == EMPTY          # the plateau's floor is gone...
+    lost = sm.HIDDEN_DRAW_A * 2 / 60
+    assert m.mean_ah == pytest.approx(q - lost, abs=0.02)   # ...but not its news
