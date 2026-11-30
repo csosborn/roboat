@@ -211,7 +211,10 @@ What they add:
 `src/micro/soc_model.py` replaces it, along the lines recommended above:
 - It counts discharge from the INA260 plus the hidden 22 mA, and uses the
   Victron only when it reads at least 0.25 A more (the motor). Charging comes
-  from the Victron, scaled up 5%. Its hard limits travel with the count, the
+  from the Victron, scaled up 5%. While there's panel power and the battery is at
+  13.6 V or more, it counts nothing going out: only a charger holds a battery
+  that high, and in float on 2026-11-30 the Victron read -0.05 to -0.10 A
+  where the power balance said ~+0.07 A. Its hard limits travel with the count, the
   floor at the larger of the two sensors' draws and the ceiling at the
   smaller. Before that, the 0.12 A offset was counted, and a ceiling carried
   down by it held the estimate up to 1.5 Ah low for 11 hours on 2026-11-29.
