@@ -5,8 +5,10 @@ from the cycles in docs/battery/README.md:
 
 - Discharge is counted from the INA260's logic-side current. The Victron's
   battery current has 10 mA steps, a dead-band below ~30 mA, and an offset
-  that drifts by tens of mA, so it's used only when it reads far more than the
-  INA260: the ESC draws from the load output outside the INA260.
+  that drifts by tens of mA and can shift by more (+0.12 A across the
+  2026-11-27 restart, metered against the INA260 on 2026-11-30), so it's used
+  only when it reads far more than the INA260: the ESC draws from the load
+  output outside the INA260.
 - Neither sensor sees what the MPPT itself uses (~21 mA, metered 2026-11-19)
   or the Smart Battery Sense (~0.7 mA). That draw is subtracted whenever
   nothing is charging, including while the load output is off.
@@ -31,7 +33,9 @@ from the cycles in docs/battery/README.md:
   floor or lower the ceiling the same way. Where a new limit crosses an older
   one, the older one moves out of its way: where they meet, the charge is
   about there, and both are a little off. Both limits travel with the count
-  and loosen at its error rate. The reported charge is the estimate's mean and
+  and loosen at its error rate. Where the two sensors disagree, the floor
+  follows the larger draw and the ceiling the smaller, so a wrong current
+  loosens the limits instead of carrying one into the estimate. The reported charge is the estimate's mean and
   standard deviation once cut to these limits; the Gaussian underneath is left
   alone, so a limit that holds for hours is never counted again and again as
   new news. It takes in the limits only when they're dropped (a gap in the
@@ -62,9 +66,9 @@ HIDDEN_DRAW_A = 0.022       # the MPPT's own ~21 mA plus the Battery Sense
 CHARGING_A = 0.05           # above this, the Victron's reading is used
 CHARGE_GAIN = 1.05          # the Victron's charging current reads ~5% low
 # The Victron is used while discharging only when it reads this much more than
-# the INA260 (the motor); below that, its offset drift is larger than anything
-# it could add.
-VICTRON_OVER_INA_A = 0.1
+# the INA260 (the motor); below that, its offset is larger than anything it
+# could add. It read 0.12 A over the INA260 (and a meter) from 2026-11-27.
+VICTRON_OVER_INA_A = 0.25
 # Ohms. The instant step when the Pi switches is ~0.1; 0.2 also covers the
 # slower relaxation, and lines up the Pi-on and Pi-off discharge curves.
 INTERNAL_R = 0.2
@@ -172,6 +176,16 @@ def current(victron_a, logic_a, charging):
     return i - HIDDEN_DRAW_A
 
 
+def current_range(victron_a, logic_a, charging):
+    """The battery's current by each sensor while discharging, as (most draw,
+    least draw); while charging, or with no INA260 reading, only the Victron's."""
+    i = current(victron_a, None, charging)
+    if charging or logic_a is None:
+        return i, i
+    ina = -abs(logic_a) - HIDDEN_DRAW_A
+    return min(i, ina), max(i, ina)
+
+
 def _erfc(x):
     """Complementary error function, fractional error under 1.2e-7 (Numerical
     Recipes' erfcc); good in the far tails, where 1 - erf(x) is all rounding."""
@@ -251,6 +265,7 @@ class SocModel:
         self.var_ = 0.0           # Ah^2
         self.last_ms_ = None
         self.last_i_ = 0.0
+        self.last_range_ = (0.0, 0.0)
         self.v_ema_ = None
         self.i_ema_ = None
         self.full_since_ = None
@@ -352,12 +367,13 @@ class SocModel:
                 self.loaded_since_ = None
                 self.v_ema_, self.i_ema_ = volts, i
             elif dt > 0:
-                self._count(self.last_i_, dt)
+                self._count(self.last_i_, dt, self.last_range_)
                 self._smooth(volts, i, dt)
         else:
             self.v_ema_, self.i_ema_ = volts, i
         self.last_ms_ = now_ms
         self.last_i_ = i
+        self.last_range_ = current_range(victron_a, logic_a, charging)
         if charging:
             self.charged_at_ = now_ms
 
@@ -379,7 +395,7 @@ class SocModel:
             self.save(now_ms)
         return self.known
 
-    def _count(self, amps, dt_ms):
+    def _count(self, amps, dt_ms, amps_range=None):
         self.residual_ += int(round(amps * 1000)) * dt_ms   # mA*ms
         r = self.residual_
         whole = r // 1000 if r >= 0 else -(-r // 1000)
@@ -391,12 +407,17 @@ class SocModel:
             # linearly rather than like a random walk.
             err_ah = (abs(amps) * COUNT_GAIN_ERR + COUNT_OFFSET_ERR_A) * dt_ms / 3600000.0
             self._widen(err_ah)
-            # The limits move with the charge, and loosen by the same error.
+            # The limits move with the charge, and loosen by the same error,
+            # and by however much more or less the other sensor says went.
             err = int(err_ah * MAS_PER_AH + 0.5)
+            more = less = 0
+            if amps_range is not None:
+                more = int((amps - amps_range[0]) * dt_ms + 0.5)
+                less = int((amps_range[1] - amps) * dt_ms + 0.5)
             if self.floor_mas_ is not None:
-                self.floor_mas_ += whole - err
+                self.floor_mas_ += whole - err - more
             if self.ceiling_mas_ is not None:
-                self.ceiling_mas_ += whole + err
+                self.ceiling_mas_ += whole + err + less
 
     def _fold_limits(self):
         """Replace the Gaussian with the limited estimate, before the limits

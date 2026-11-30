@@ -174,7 +174,10 @@ What they add:
 - **The Victron's current offset drifts.** Hourly means with the Pi on
   (October to November) put it anywhere from 38 mA below to 25 mA above the
   INA260, varying from day to day and by ~20 mA from hour to hour. It can't
-  resolve a draw of a few mA.
+  resolve a draw of a few mA. It can also shift: from the 2026-11-27 restart
+  it read 0.12 A over the INA260, Pi on or off. A meter in the load-output
+  lead on 2026-11-30 matched the INA260 (~28 mA Pi off, ~300 mA Pi on), so
+  that was the Victron's offset, not a load.
 - **About 22 mA leaves the battery that neither sensor sees.** Metered on
   2026-11-19, with the Pi off:
   - In the load-output lead, the meter matched the INA260 within ~2 mA at
@@ -207,8 +210,11 @@ What they add:
 
 `src/micro/soc_model.py` replaces it, along the lines recommended above:
 - It counts discharge from the INA260 plus the hidden 22 mA, and uses the
-  Victron only when it reads at least 0.1 A more (the motor). Charging comes
-  from the Victron, scaled up 5%.
+  Victron only when it reads at least 0.25 A more (the motor). Charging comes
+  from the Victron, scaled up 5%. Its hard limits travel with the count, the
+  floor at the larger of the two sensors' draws and the ceiling at the
+  smaller. Before that, the 0.12 A offset was counted, and a ceiling carried
+  down by it held the estimate up to 1.5 Ah low for 11 hours on 2026-11-29.
 - Full: 14.1 V or more with under 0.5 A going in, held for 2 minutes, or the
   Victron in float.
 - It corrects with voltage only at a steady, light discharge at least 2 hours
