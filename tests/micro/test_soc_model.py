@@ -102,6 +102,64 @@ def test_victron_wins_when_it_sees_more_than_the_logic_side(tmp_path):
     assert q0 - m.remaining_ah == pytest.approx(4.0 + sm.HIDDEN_DRAW_A, abs=0.01)
 
 
+def test_the_ina_counts_through_the_victrons_offset(tmp_path):
+    # From 2026-11-27 the Victron read 0.12 A over the INA260 and a meter.
+    m = sm.SocModel(store=None)
+    t = fill(m)
+    q0 = m.remaining_ah
+    run(m, t, 60, 13.0, -0.40, logic_a=0.28)
+    assert q0 - m.remaining_ah == pytest.approx(0.28 + sm.HIDDEN_DRAW_A, abs=0.002)
+
+
+def test_current_range_spans_both_sensors():
+    assert sm.current_range(-0.40, 0.28, False) == pytest.approx(
+        (-0.40 - sm.HIDDEN_DRAW_A, -0.28 - sm.HIDDEN_DRAW_A))
+    assert sm.current_range(0.0, 0.03, False) == pytest.approx(
+        (-0.03 - sm.HIDDEN_DRAW_A, -sm.HIDDEN_DRAW_A))
+    assert sm.current_range(-0.40, None, False) == pytest.approx(
+        (-0.40 - sm.HIDDEN_DRAW_A,) * 2)
+    assert sm.current_range(2.0, 0.28, True) == pytest.approx((2.0 * sm.CHARGE_GAIN,) * 2)
+
+
+def limits_over_an_hour(victron_a, logic_a):
+    """How far the floor and the ceiling fall in an hour of this discharge."""
+    m = sm.SocModel(store=None)
+    t = fill(m)                          # no voltage landmarks for QUIET_MS
+    wide(m, 8.0, 0.5)
+    m.floor_mas_ = int(6.0 * sm.MAS_PER_AH)
+    m.ceiling_mas_ = int(10.0 * sm.MAS_PER_AH)
+    run(m, t, 60, 13.0, victron_a, logic_a=logic_a)
+    return (6.0 - m.floor_mas_ / sm.MAS_PER_AH, 10.0 - m.ceiling_mas_ / sm.MAS_PER_AH)
+
+
+def count_err(amps):
+    return amps * sm.COUNT_GAIN_ERR + sm.COUNT_OFFSET_ERR_A
+
+
+def test_the_floor_follows_the_larger_draw():
+    # The INA260 counts; the floor still allows for the Victron being right.
+    floor, ceiling = limits_over_an_hour(-0.40, 0.28)
+    i = 0.28 + sm.HIDDEN_DRAW_A
+    assert floor == pytest.approx(0.40 + sm.HIDDEN_DRAW_A + count_err(i), abs=0.002)
+    assert ceiling == pytest.approx(i - count_err(i), abs=0.002)
+
+
+def test_the_ceiling_follows_the_smaller_draw():
+    # The Victron counts (the motor, outside the INA260); the ceiling still
+    # allows for its reading being an offset.
+    floor, ceiling = limits_over_an_hour(-0.60, 0.30)
+    i = 0.60 + sm.HIDDEN_DRAW_A
+    assert floor == pytest.approx(i + count_err(i), abs=0.002)
+    assert ceiling == pytest.approx(0.30 + sm.HIDDEN_DRAW_A - count_err(i), abs=0.002)
+
+
+def test_agreeing_sensors_move_the_limits_with_the_count():
+    floor, ceiling = limits_over_an_hour(-0.28, 0.28)
+    i = 0.28 + sm.HIDDEN_DRAW_A
+    assert floor == pytest.approx(i + count_err(i), abs=0.002)
+    assert ceiling == pytest.approx(i - count_err(i), abs=0.002)
+
+
 def test_knee_voltage_corrects_the_count():
     m = sm.SocModel(store=None)
     t = fill(m)
