@@ -14,6 +14,10 @@ from the cycles in docs/battery/README.md:
   nothing is charging, including while the load output is off.
 - Charging is counted from the Victron, which reads ~5% low there (a meter in
   the battery lead, and the October and November charge/discharge balance).
+  While the charger holds the battery at HELD_V or more, nothing is counted
+  out of it: only charging holds a battery that high, and the Victron's
+  offset can read a small discharge there (2026-11-30, in float at 14.2 V:
+  -0.05 to -0.10 A, where the power balance says ~+0.07 A).
 - Full: 14.1 V or more with under 0.5 A going in, or the Victron in float.
 - Voltage corrects the count only at steady, light discharge, at least
   QUIET_MS after any charging, and is compensated for the battery's ~0.2 ohm:
@@ -69,6 +73,12 @@ CHARGE_GAIN = 1.05          # the Victron's charging current reads ~5% low
 # the INA260 (the motor); below that, its offset is larger than anything it
 # could add. It read 0.12 A over the INA260 (and a meter) from 2026-11-27.
 VICTRON_OVER_INA_A = 0.25
+# With panel power and the battery at or above this, the charger is holding it
+# up, so it isn't discharging. November's data: every negative Victron reading
+# with panel power at or above it was at 14.1-14.2 V (the offset, or the
+# regulator dithering around zero); the real ones, with 1-2 W of panel power,
+# were at 13.49 V.
+HELD_V = 13.6
 # Ohms. The instant step when the Pi switches is ~0.1; 0.2 also covers the
 # slower relaxation, and lines up the Pi-on and Pi-off discharge curves.
 INTERNAL_R = 0.2
@@ -352,6 +362,9 @@ class SocModel:
             self.boot_ms_ = now_ms
         charging = panel_w > 0 or victron_a > CHARGING_A
         i = current(victron_a, logic_a, charging)
+        lo_i, hi_i = current_range(victron_a, logic_a, charging)
+        if charging and volts >= HELD_V:
+            i, lo_i, hi_i = max(i, 0.0), max(lo_i, 0.0), max(hi_i, 0.0)
 
         if self.last_ms_ is not None:
             dt = time.ticks_diff(now_ms, self.last_ms_)
@@ -373,7 +386,7 @@ class SocModel:
             self.v_ema_, self.i_ema_ = volts, i
         self.last_ms_ = now_ms
         self.last_i_ = i
-        self.last_range_ = current_range(victron_a, logic_a, charging)
+        self.last_range_ = (lo_i, hi_i)
         if charging:
             self.charged_at_ = now_ms
 

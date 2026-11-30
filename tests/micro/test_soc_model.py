@@ -111,6 +111,38 @@ def test_the_ina_counts_through_the_victrons_offset(tmp_path):
     assert q0 - m.remaining_ah == pytest.approx(0.28 + sm.HIDDEN_DRAW_A, abs=0.002)
 
 
+def test_a_battery_the_charger_holds_up_counts_no_discharge():
+    # Float at 14.2 V on 2026-11-30: 5 W of panel power, the Pi taking 3.5 W,
+    # and the Victron reading -0.08 A.
+    m = sm.SocModel(store=None)
+    t = fill(m)
+    wide(m, 15.0, 0.5)
+    m.floor_mas_ = int(14.0 * sm.MAS_PER_AH)
+    m.ceiling_mas_ = int(16.0 * sm.MAS_PER_AH)
+    q0 = m.q_mas_
+    run(m, t, 60, 14.19, -0.08, panel_w=5, logic_a=0.24)
+    assert abs(m.q_mas_ - q0) < 0.001 * sm.MAS_PER_AH   # the fill's last second
+    assert m.floor_mas_ < int(14.0 * sm.MAS_PER_AH)     # loosened, not carried
+    assert m.ceiling_mas_ > int(16.0 * sm.MAS_PER_AH)
+
+
+def test_charging_while_held_up_still_counts():
+    m = sm.SocModel(store=None)
+    t = fill(m)
+    wide(m, 15.0, 0.5)
+    run(m, t, 60, 14.2, 0.4, panel_w=12, logic_a=0.24)
+    assert m.remaining_ah == pytest.approx(15.0 + 0.4 * sm.CHARGE_GAIN, abs=0.01)
+
+
+def test_weak_panel_power_below_the_held_voltage_counts_discharge():
+    # 2026-11-17: 1-2 W of panel power, the battery at 13.49 V carrying the Pi.
+    m = sm.SocModel(store=None)
+    t = fill(m)
+    wide(m, 15.0, 0.5)
+    run(m, t, 60, 13.49, -0.2, panel_w=1, logic_a=0.26)
+    assert 15.0 - m.remaining_ah == pytest.approx(0.2, abs=0.01)
+
+
 def test_current_range_spans_both_sensors():
     assert sm.current_range(-0.40, 0.28, False) == pytest.approx(
         (-0.40 - sm.HIDDEN_DRAW_A, -0.28 - sm.HIDDEN_DRAW_A))
