@@ -29,6 +29,21 @@ mpremote repl
 Then `from bringup import *` and `steps()` lists the calls. The firmware goes on
 at stage 13.
 
+## J1 is reversed on v0.2 boards
+
+v0.2 boards have J1's pins swapped (see "Errata in built boards" in
+`connections.md`). On these boards LOAD_IN is on the XT30's negative contact and
+GND is on its positive contact. A standard XT30 lead, wired positive to
+positive, feeds the board in reverse: D2 conducts and F1 blows, and U1 and C2
+see the reversed voltage until F1 blows.
+
+- Make one adapter lead for these boards: an XT30 female plug for J1, with its
+  two wires crossed, so the supply's positive reaches the board's LOAD_IN.
+  Label it as being for v0.2 only, and use it for every source of power,
+  including the Victron's load output.
+- This procedure names J1's pins by net (LOAD_IN and GND), not by number or by
+  the XT30's polarity markings.
+
 ## Tools
 
 - Bench supply with a current limit, 12-14 V, 2 A.
@@ -36,6 +51,7 @@ at stage 13.
 - Dummy load for the Pi's supply: 3.3 ohm, 10 W or more (1.5 A at 5 V), or a USB
   load tester, wired to a 2-pin header that pushes into J2 pins 2 and 6.
 - A partly discharged LiPo for the Feather.
+- The crossed XT30 adapter lead for v0.2 boards (see above).
 
 Test points on the board: VBUS_12V, 5V_AON, 5V_PI, 3V3, PI_EN, PI_PG and GND.
 Feather pins below use the Feather's silkscreen names; note that its pins 4, 5
@@ -74,8 +90,10 @@ Fuse in, no modules. Measure resistance:
 
 | Between | Expect | Shows |
 |---|---|---|
-| J1.1 and GND | Climbing past 100 kOhm as C2 charges; under 1 kOhm is a short | No short at U3, D2 or C2 |
-| J1.1 and U1's VIN socket pin | About 0 ohm | Fuse, clips and U3's shunt are in the path |
+| Each of J1's pins and F1's nearer clip | About 0 ohm on one pin only: that pin is LOAD_IN (the XT30's negative contact on v0.2) | Which of J1's pins is which |
+| J1's GND pin and the GND test point | About 0 ohm | The same, from the other side |
+| J1's LOAD_IN pin and GND | Climbing past 100 kOhm as C2 charges; under 1 kOhm is a short | No short at U3, D2 or C2 |
+| J1's LOAD_IN pin and U1's VIN socket pin | About 0 ohm | Fuse, clips and U3's shunt are in the path |
 | 5V_PI and GND | 25 kOhm | R2 and R3 |
 | J3.3 and GND | 25 kOhm | R4 and R5 |
 | Feather BAT and GND | 200 kOhm | R6 and R7 |
@@ -89,9 +107,13 @@ Fuse in, no modules. Measure resistance:
 
 ## 5. First power, no modules
 
+Connect the supply through the crossed adapter lead. With the supply off, check
+with the meter that the supply's positive lead reaches F1's nearer clip.
+
 Apply 12 V with the limit at 50-100 mA. The current should be about zero: U3 is
 powered from the Feather's 3.3 V, so it's off for now. VBUS_12V should read the
-supply's voltage.
+supply's voltage. If the supply goes straight into current limiting and VBUS_12V
+reads below zero, the polarity is reversed and D2 is conducting: switch off.
 
 ## 6. U1, the always-on 5 V
 
@@ -240,6 +262,7 @@ Fill in for each board built.
 
 | Measurement | Target | Board 1 |
 |---|---|---|
+| Supply positive reaches F1 through the adapter lead | Yes | |
 | 5V_PI drop, U2 VOUT to J2.2, at 1.5 A | < 30 mV | |
 | GND drop, J2.6 to U2 GND, at 1.5 A | < 30 mV | |
 | Feather USB pin, Feather running | 4.6-4.7 V | |
