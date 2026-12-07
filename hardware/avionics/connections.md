@@ -56,7 +56,7 @@ October-November 2026, and Pololu's product pages.
 | D1 | SS12 Schottky, 20 V 1 A, SMA | Soldered | See open question 2. About 0.3-0.4 V drop at the RP2040 side's 0.1-0.3 A. |
 | D2 | SMBJ18A TVS | Soldered | Clamps spikes from the motor sharing the load output, to about 29 V against U1's 36 V limit. Reverse polarity makes it conduct and blow F1. |
 | F1 | 3 A slow-blow (T3A) 5x20 mm cartridge fuse, e.g. Littelfuse 0218003.MXP | Two Keystone 3517 clips, through-hole | Covers the load input. Sized for the logic and Pi only, about 1 A. The ESC's feed never crosses the board. A low-breaking glass fuse is enough because the Victron's load output limits its own short-circuit current. Field-replaceable; spares are common. Footprint `Fuse:Fuseholder_Clip-5x20mm_Keystone_3517_Inline_P23.11x6.76mm_D1.70mm_Horizontal`. |
-| J1 | Load input, 2 pins | Screw terminal or similar | From the Victron's load output, on its own wires. The ESC's relay taps the load output separately. 1 = +, 2 = GND. |
+| J1 | Load input, AMASS XT30PW-M | Horizontal, through-hole, on the back | From the Victron's load output, on its own wires. The ESC's relay taps the load output separately. 1 = GND (the XT30's negative contact), 2 = +. v0.2 boards have them swapped: see "Errata in built boards". v0.1 used the female XT30PW-F. |
 | J2 | Raspberry Pi header, pins 1-28, without pin 3 | 2x14 female, underside | The board stacks on the Pi's 40-pin header, covering pins 1-28 only, so the area over pins 29-40 is free for layout. Numbers are the Pi's physical pins. Mirrored in layout: see below. Pin 3's contact is pushed out of the socket: see below. Symbol `roboat:Pi_Header_2x14_NoPin3`, footprint `roboat:PinSocket_2x14_P2.54mm_Vertical_NoPin3`. v0.1 used a 2x20 socket. |
 | J3 | VE.Direct, JST-PH 3 pins | S3B-PH-K (side entry) | 1 = GND, 2 = RX, 3 = TX. The cable leaves out the Victron's +5 V, which isn't needed. v0.1 had 4 pins, with pin 4 = +5 V unconnected. |
 | J4 | STEMMA QT (JST SH 4) | SMD | I2C1, for the GPS and IMU. 1 = GND, 2 = 3.3 V, 3 = SDA, 4 = SCL. |
@@ -65,6 +65,17 @@ October-November 2026, and Pololu's product pages.
 | J9 | Drive relay input, 2 pins | 0.1 in or screw terminal | 1 = relay input +, 2 = relay input -. The relay itself stays off the board. |
 | J10 | Stern link, JST-PH 6 pins | B6B-PH-K (vertical) or S6B-PH-K (side entry) | Replaces J6 (ESC) and J8 (rudder servo), which move to the stern board. Pinout under "Stern link". |
 
+## Errata in built boards
+
+- **v0.2: J1's pins are swapped.** The board puts LOAD_IN on J1 pin 1, which
+  is the XT30's negative contact, and GND on pin 2, its positive contact. A
+  standard XT30 lead, wired positive to positive, therefore connects the supply
+  in reverse. D2 then conducts and F1 blows, but U1, which has no
+  reverse-voltage protection, and C2 see the reversed voltage until F1 blows.
+  Feed v0.2 boards only through an adapter lead with its two wires crossed,
+  marked as being for v0.2 only. Fixed for the next revision in the parts and
+  nets tables here.
+
 ## Nets
 
 Status: **Built** is on the boat now. **Changed** is on the boat but altered
@@ -72,10 +83,10 @@ here. **New** is not on the boat yet.
 
 | Net | Connects | Status | Notes |
 |---|---|---|---|
-| LOAD_IN | `J1.1` `F1.1` | New | Fuse added. |
+| LOAD_IN | `J1.2` `F1.1` | New | Fuse added. |
 | LOAD_FUSED | `F1.2` `U3.1` `U3.2` `U3.3` `D2.K` | Changed | U3's three IN+ pins. |
 | VBUS_12V | `U3.14` `U3.15` `U3.16` `U3.12` `U1.VIN` `U2.VIN` `C2.1` | Built | 12.0-14.2 V in normal use. C2 added. U3's three IN- pins, and its VBUS pin, so it measures the voltage after the shunt as the breakout's default VBUS jumper does. |
-| GND | `J1.2` `U1.GND` `U2.GND1` `U2.GND2` `A1.4` `U3.6` `U3.11` `U3.4` `U3.5` `C4.2` `C1.2` `C2.2` `D2.A` `Q2.S` `R10.2` `R3.2` `R5.2` `R7.2` `J2.6` `J2.9` `J2.14` `J2.20` `J2.25` `J3.1` `J4.1` `J5.1` `J7.2` `J10.5` `C3.2` | Changed | One plane. The prototype lost 0.29 V here at 1.5 A. `U3.4` (A1) and `U3.5` (A0) set its address to 0x40. |
+| GND | `J1.1` `U1.GND` `U2.GND1` `U2.GND2` `A1.4` `U3.6` `U3.11` `U3.4` `U3.5` `C4.2` `C1.2` `C2.2` `D2.A` `Q2.S` `R10.2` `R3.2` `R5.2` `R7.2` `J2.6` `J2.9` `J2.14` `J2.20` `J2.25` `J3.1` `J4.1` `J5.1` `J7.2` `J10.5` `C3.2` | Changed | One plane. The prototype lost 0.29 V here at 1.5 A. `U3.4` (A1) and `U3.5` (A0) set its address to 0x40. |
 | 5V_AON | `U1.VOUT` `D1.A` `J9.1` `R13.1` | Changed | Also feeds the drive relay's input, about 15 mA at most, and the stern board's temperature sensor through R13. |
 | FEATHER_USB | `D1.K` `A1.26` | Changed | Feather's USB pin. Was fed directly. |
 | 5V_PI | `U2.VOUT` `J2.2` `J2.4` `R2.1` | Changed | Target: at least 4.9 V at the Pi at 1.5 A. |
