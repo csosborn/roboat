@@ -367,3 +367,14 @@ def test_battery_message_keeps_its_source():
     m = soc_model.SocModel(store=None)
     m.update(0, 13.24, -0.28, 0)
     assert link.send_update("battery", m.report())["src"] == "battery"
+
+
+def test_victron_status_codes_go_out_with_each_mppt_message():
+    mon, mppt, events, _ = make()
+    mppt.status_codes = {"mppt_cs": 3, "mppt_err": 0, "off_reason": 0}
+    mppt.frame(13.3)
+    mon.step(1)
+    mppt.frame(13.3)
+    mon.step(2)
+    sent = [m for src, m in mon.pi_link_.sent if src == "mppt"][-1]
+    assert (sent["mppt_cs"], sent["mppt_err"], sent["off_reason"]) == (3, 0, 0)

@@ -27,6 +27,10 @@ def _mppt(m):
         fields["load_on"] = int(m["load_on"])
     if "batt_temp_c" in m:
         fields["batt_temp_c"] = float(m["batt_temp_c"])
+    for key, field in (("mppt_cs", "charge_state"), ("mppt_err", "error"),
+                       ("off_reason", "off_reason"), ("alarm_reason", "alarm_reason")):
+        if key in m:
+            fields[field] = int(m[key])
     return fields
 
 

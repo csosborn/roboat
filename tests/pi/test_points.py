@@ -69,3 +69,12 @@ def test_temperatures_with_no_sensors_still_make_a_point():
 def test_temperatures_report_why_readings_were_dropped():
     p = to_point({"src": "temps", "sensors": 1, "errors": 0, "parasitic": 2, "no_power": 1})
     assert p["fields"] == {"sensors": 1, "errors": 0, "parasitic": 2, "no_power": 1}
+
+
+def test_mppt_status_codes():
+    m = {"src": "mppt", "sol_v": 18.4, "sol_p": 71, "mppt_mode": "2", "mppt_epoch": 3,
+         "load_i": 0.3, "batt_v": 13.5, "batt_i": 4.8, "mppt_total_kwh": 28.8,
+         "load_on": 1, "mppt_cs": 3, "mppt_err": 0, "off_reason": 16}
+    f = to_point(m)["fields"]
+    assert (f["charge_state"], f["error"], f["off_reason"]) == (3, 0, 16)
+    assert "alarm_reason" not in f

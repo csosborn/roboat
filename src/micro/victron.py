@@ -13,6 +13,12 @@ TEMP_POLL_MS = 60000
 TEMP_MISSES = 3               # unanswered polls before the reading is dropped
 HEX_NOT_AVAILABLE = 0xFFFF
 
+# Status codes from the text frames, sent on with every mppt message so a fault
+# can be told apart from the wiring after the fact: text key -> message key.
+# CS charge state, ERR error code, OR off reason (a hex bit field: why the
+# charger is off), AR alarm reason (bit field). A model sends only some of them.
+STATUS_CODES = {"CS": "mppt_cs", "ERR": "mppt_err", "OR": "off_reason", "AR": "alarm_reason"}
+
 
 def hex_frame(cmd, payload=b""):
     """A VE.Direct HEX message: all its bytes, the command nibble included,
@@ -57,6 +63,7 @@ class VictronMPPT:
         self.yield_total_kwh = 0
         self.error = 0
         self.load_on = None  # unknown until a frame reports LOAD
+        self.status_codes = {}  # message key -> int, for the keys in STATUS_CODES
         self.battery_temp_c = None  # from the Battery Sense, via HEX
         self.temp_polled_ms_ = None
         self.temp_misses_ = 0
@@ -133,6 +140,8 @@ class VictronMPPT:
                 self.error = val
             if key == "LOAD":
                 self.load_on = val == "ON"
+            if key in STATUS_CODES:
+                self.status_codes[STATUS_CODES[key]] = int(val, 0) if val.startswith("0x") else int(val)
 
             if key == 'HSDS':
                 self.active = True
