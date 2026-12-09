@@ -1,6 +1,6 @@
 import json
 
-from untimed import Untimed, HOLD_MS
+from untimed import Untimed, HOLD_MS, HEARD_AFTER_MS, LIVE_HOLD_MS
 
 
 def status(**fields):
@@ -89,3 +89,41 @@ def test_delivered_keeps_older_records():
     u.hold(status(n=1), 9000)
     u.delivered(9000 + HOLD_MS - 1)
     assert [m["n"] for m in u.release(0, 20000)] == [0]
+
+
+def test_event_at_a_power_cut_is_kept():
+    # The Pi died at once; the heartbeat timeout hasn't noticed yet, so the
+    # event reporting the cut is made while the Pi still seems to be listening.
+    u = Untimed()
+    u.hold(status(event="pi_power_cut"), 1000, live=True)
+    assert u.release(5000, 1000 + LIVE_HOLD_MS - 1) == []
+    out = u.release(5000, 1000 + LIVE_HOLD_MS)
+    assert [m["event"] for m in out] == ["pi_power_cut"]
+    assert out[0]["utc_ms"] == 5000 - LIVE_HOLD_MS
+    assert u.held == 0
+
+
+def test_live_record_forgotten_once_a_later_heartbeat_shows_the_pi_had_it():
+    u = Untimed()
+    u.hold(status(event="pi_up"), 1000, live=True)
+    u.heard(1000 + HEARD_AFTER_MS - 1)   # sent before the record had arrived
+    assert u.held == 1
+    u.heard(1000 + HEARD_AFTER_MS)
+    assert u.held == 0
+    assert u.release(5000, 60000) == []
+    assert u.dropped == 0
+
+
+def test_heartbeats_leave_records_made_while_the_pi_was_away():
+    u = Untimed()
+    u.hold(status(n=0), 1000)
+    u.heard(10000)
+    assert [m["n"] for m in u.release(5000, 10000)] == [0]
+
+
+def test_a_live_record_keeps_newer_ones_behind_it():
+    u = Untimed()
+    u.hold(status(event="pi_power_cut", n=0), 1000, live=True)
+    u.hold(status(n=1), 2000)   # a snapshot once the timeout noticed
+    assert u.release(5000, 2000 + HOLD_MS) == []
+    assert [m["n"] for m in u.release(5000, 1000 + LIVE_HOLD_MS)] == [0, 1]

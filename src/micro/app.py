@@ -255,8 +255,10 @@ def run():
     def store(msg, now):
         if "utc_ms" in msg:
             tlog.record(msg, now)
-        elif not presence.listening:
-            untimed.hold(msg, now)
+        else:
+            # Held even while the Pi seems to be listening: it may already be
+            # gone (see untimed.py).
+            untimed.hold(msg, now, live=presence.listening)
 
     def store_untimed(now):
         for msg in untimed.release(clock.now_ms(now), now):
@@ -309,6 +311,7 @@ def run():
                     raise MaintenanceRequested()
                 if command["cmd"] == "hb":
                     came_back = presence.heard(now)
+                    untimed.heard(now)
                     roboat.dispatch(PI_HEARTBEAT)
                     ack = command.get("ack")
                     if tlog is not None and isinstance(ack, int):
