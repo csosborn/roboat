@@ -5,6 +5,11 @@ The LiPo (BAT pin) reaches A0 (GPIO26) through a 100k/100k divider with a
 rail, which sags once the LiPo falls below about 3.4 V, so readings below that
 are only approximate.
 
+Until the ADC claims GPIO26, the pad's reset-default pull-down drains that
+capacitor to well below the divided voltage. Creating the ADC turns the pull
+off, and the pin then recovers with the divider's 5 ms time constant (50k
+and 0.1 uF), so readings wait LIPO_SETTLE_MS after that.
+
 The Pi supply's power-good output (PG, open drain) reaches GPIO10 through a
 divider powered by that supply's own output (10k from 5 V, 15k to ground), so
 the pin is high only while the supply is enabled and its output is in range.
@@ -19,9 +24,13 @@ import time
 LIPO_PIN = 26
 LIPO_DIVIDER = 2.0
 # Measured BAT voltage / reported voltage, from a one-point calibration
-# against a multimeter (2026-11-05: 4.130 V measured, 3.993 V reported).
-LIPO_CAL = 1.034
+# against a multimeter. Second v0.2 avionics board (R6/R7), 2026-12-08: 0.995,
+# against 3.991 V at the Feather's BAT pin. The prototype's Feather was 1.034
+# (2026-11-05: 4.130 V measured, 3.993 V reported).
+LIPO_CAL = 0.995
 LIPO_SAMPLES = 16
+# Ten time constants: the error left from the pull-down is a few ppm.
+LIPO_SETTLE_MS = 50
 ADC_REF_V = 3.3
 
 # The RP2040 datasheet's conversion: 0.706 V at 27 C, falling 1.721 mV per
@@ -38,10 +47,18 @@ PI_SUPPLY_GRACE_MS = 3000
 
 class LipoSense:
 
-    def __init__(self, adc):
+    def __init__(self, adc, now_ms=None):
+        """adc must have just been created: the wait to settle counts from now."""
         self.adc_ = adc
+        now = time.ticks_ms() if now_ms is None else now_ms
+        self.ready_ms_ = time.ticks_add(now, LIPO_SETTLE_MS)
 
     def volts(self):
+        if self.ready_ms_ is not None:
+            wait = time.ticks_diff(self.ready_ms_, time.ticks_ms())
+            if wait > 0:
+                time.sleep_ms(wait)
+            self.ready_ms_ = None  # ticks wrap, so don't compare again later
         total = 0
         for _ in range(LIPO_SAMPLES):
             total += self.adc_.read_u16()
