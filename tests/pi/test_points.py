@@ -64,3 +64,8 @@ def test_temperatures_by_role():
 def test_temperatures_with_no_sensors_still_make_a_point():
     p = to_point({"src": "temps", "sensors": 0, "errors": 4})
     assert p["fields"] == {"sensors": 0, "errors": 4}
+
+
+def test_temperatures_report_why_readings_were_dropped():
+    p = to_point({"src": "temps", "sensors": 1, "errors": 0, "parasitic": 2, "no_power": 1})
+    assert p["fields"] == {"sensors": 1, "errors": 0, "parasitic": 2, "no_power": 1}

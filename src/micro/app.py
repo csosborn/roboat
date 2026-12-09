@@ -159,7 +159,8 @@ def run():
     def schedule(delay_ms, fn):
         tasks.after(delay_ms, fn)
 
-    temps = TempSensors(OneWireBus())
+    # The sensors' supply comes from the load bus (see temp_sensors.py).
+    temps = TempSensors(OneWireBus(), powered=lambda: monitor.load_output_live(time.ticks_ms()))
 
     def start_temps():
         try:
@@ -170,7 +171,7 @@ def run():
         if started:
             tasks.after(CONVERT_MS, read_temps)
         else:
-            pi_link.send_update("temps", {"sensors": 0, "errors": temps.errors})
+            read_temps()   # reports what stopped the conversion
 
     def read_temps():
         # A temperature sensor fault must never take the firmware down.

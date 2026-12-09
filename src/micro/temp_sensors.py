@@ -11,6 +11,18 @@ SEARCH_RETRY_CYCLES cycles.
 A cycle is start(), which starts a conversion on every sensor at once, then
 read() at least CONVERT_MS later. The bus object is ow_bus.OneWireBus on the
 board; the tests use a simulated one.
+
+The sensors' supply (SENSOR_5V) is 5V_AON, which comes from main power, but
+the DQ pull-up is on the Feather's 3.3 V, which its LiPo keeps up. With main
+power off the sensors run parasitically from DQ, which the DS18B20 supports
+only with VDD grounded and a strong pull-up during conversions. Neither holds
+here: on the bench (2026-12-09) one sensor dropped out and the other two gave
+readings that passed the CRC but were 3-17 C high. So no reading is sent:
+- while powered() is False (the app passes the load bus check), or if it went
+  False during the conversion, or
+- from a sensor that answers READ POWER SUPPLY as parasite-powered. That also
+  catches a broken VDD wire to one probe, and power lost before the load bus
+  check has seen it.
 """
 
 # role (TH = TL) -> field name in the "temps" message
@@ -28,6 +40,7 @@ MATCH_ROM = 0x55
 SKIP_ROM = 0xCC
 CONVERT_T = 0x44
 READ_SCRATCHPAD = 0xBE
+READ_POWER_SUPPLY = 0xB4
 
 
 def crc8(data):
@@ -92,8 +105,10 @@ def role_of(sp):
 
 class TempSensors:
 
-    def __init__(self, bus):
+    def __init__(self, bus, powered=lambda: True):
         self.bus_ = bus
+        self.powered_ = powered
+        self.unpowered_ = False   # the last cycle was skipped for lack of power
         self.roms_ = []
         self.search_due_ = True
         self.cycles_since_search_ = 0
@@ -108,6 +123,9 @@ class TempSensors:
     def start(self):
         """Starts a conversion on every sensor. Returns True if one started."""
         self.converting_ = False
+        self.unpowered_ = not self.powered_()
+        if self.unpowered_:
+            return False   # leave the bus alone: sensors running from DQ answer wrongly
         self.cycles_since_search_ += 1
         if self.search_due_ or (len(self.roms_) < EXPECTED_SENSORS
                                 and self.cycles_since_search_ >= SEARCH_RETRY_CYCLES):
@@ -124,10 +142,18 @@ class TempSensors:
     def read(self):
         """Reads every known sensor. Returns the fields of a "temps" message."""
         fields = {}
-        ok = unassigned = 0
+        ok = unassigned = parasitic = 0
+        if self.converting_ and not self.powered_():
+            self.converting_ = False
+            self.unpowered_ = True   # power went during the conversion
         if self.converting_:
             self.converting_ = False
             for rom in self.roms_:
+                p = self._parasitic(rom)
+                if p:
+                    parasitic += 1
+                if p is not False:
+                    continue
                 sp = self._scratchpad(rom)
                 if sp is None:
                     continue
@@ -141,6 +167,10 @@ class TempSensors:
         fields["errors"] = self.errors
         if unassigned:
             fields["unassigned"] = unassigned
+        if parasitic:
+            fields["parasitic"] = parasitic
+        if self.unpowered_:
+            fields["no_power"] = 1
         return fields
 
     def _search(self):
@@ -155,6 +185,15 @@ class TempSensors:
             return
         self.roms_, bad = search(self.bus_)
         self.errors += bad
+
+    def _parasitic(self, rom):
+        """True if the sensor says it's running from DQ (it holds the read slot
+        low), False if it has its own supply, None if it didn't answer."""
+        if not self.bus_.reset():
+            self._failed()
+            return None
+        self.bus_.write(bytes((MATCH_ROM,)) + rom + bytes((READ_POWER_SUPPLY,)))
+        return (self.bus_.read(1)[0] & 1) == 0
 
     def _scratchpad(self, rom):
         """A sensor's scratchpad, or None after a failed read (tried twice)."""
