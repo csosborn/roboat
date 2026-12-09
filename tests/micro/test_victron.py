@@ -27,6 +27,21 @@ def test_parses_a_frame():
     assert m.load_on is True
 
 
+def test_status_codes_are_kept_as_numbers():
+    m = VictronMPPT(uart=None)
+    feed(m, FRAME)
+    assert m.status_codes == {"mppt_cs": 3, "mppt_err": 0}
+    feed(m, ["OR\t0x00000010", "AR\t4", "ERR\t18"])
+    assert m.status_codes == {"mppt_cs": 3, "mppt_err": 18, "off_reason": 0x10,
+                              "alarm_reason": 4}
+
+
+def test_garbled_status_code_raises_value_error():
+    m = VictronMPPT(uart=None)
+    with pytest.raises(ValueError):
+        m.update_str("OR\t0x0000zz10\r\n")
+
+
 def test_frame_joined_part_way_through_lacks_voltage():
     m = VictronMPPT(uart=None)
     feed(m, FRAME[FRAME.index("PPV\t54"):])

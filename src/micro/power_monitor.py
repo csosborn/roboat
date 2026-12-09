@@ -153,6 +153,7 @@ class PowerMonitor:
             update["load_on"] = 1 if mppt.load_on else 0
         if mppt.battery_temp_c is not None:
             update["batt_temp_c"] = round(mppt.battery_temp_c, 2)
+        update.update(getattr(mppt, "status_codes", {}))
         self.pi_link_.send_update("mppt", update)
         self._update_battery_model(now_ms)
 
