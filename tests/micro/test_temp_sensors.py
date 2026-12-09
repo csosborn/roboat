@@ -17,10 +17,13 @@ class Sensor:
         self.celsius = celsius
         self.converted = False
         self.present = True
+        self.vdd = True          # False: running parasitically from DQ
         self.corrupt_reads = 0   # how many scratchpad reads to garble
 
     def scratchpad(self):
         raw = round(self.celsius * 16) & 0xFFFF if self.converted else ts.POWER_ON_RAW
+        if not self.vdd:
+            raw = round((self.celsius + 15) * 16)   # what the bench saw: CRC-valid, too high
         body = bytes([raw & 0xFF, raw >> 8, self.th & 0xFF, self.tl & 0xFF,
                       0x7F, 0xFF, 0x0C, 0x10])
         sp = body + bytes([crc8(body)])
@@ -73,6 +76,9 @@ class FakeBus:
                         s.converted = True
                 elif b == ts.READ_SCRATCHPAD:
                     self.out = self._wired_and([s.scratchpad() for s in self.selected], 9)
+                elif b == ts.READ_POWER_SUPPLY:
+                    self.out = self._wired_and(
+                        [b"\xff" if s.vdd else b"\x00" for s in self.selected], 1)
                 self.state = "done"
 
     def _wired_and(self, replies, n):
@@ -209,3 +215,59 @@ def test_a_line_stuck_low_is_an_error_not_a_crash():
 def test_read_without_a_conversion_reports_nothing():
     t = TempSensors(FakeBus(*three()))
     assert t.read() == {"sensors": 0, "errors": 0}
+
+
+class Power:
+    def __init__(self):
+        self.on = True
+
+    def __call__(self):
+        return self.on
+
+
+def test_no_conversion_while_unpowered():
+    bus, power = FakeBus(*three()), Power()
+    t = TempSensors(bus, powered=power)
+    cycle(t)
+    power.on = False
+    for sensor in bus.sensors:
+        sensor.vdd = False
+    resets = bus.resets
+    started, fields = cycle(t)
+    assert not started and bus.resets == resets   # the bus isn't touched
+    assert fields == {"sensors": 0, "errors": 0, "no_power": 1}
+    power.on = True
+    for sensor in bus.sensors:
+        sensor.vdd = True
+    _, fields = cycle(t)
+    assert fields["sensors"] == 3 and "no_power" not in fields and t.searches == 1
+
+
+def test_power_lost_during_the_conversion_discards_the_cycle():
+    bus, power = FakeBus(*three()), Power()
+    t = TempSensors(bus, powered=power)
+    assert t.start()
+    power.on = False
+    assert t.read() == {"sensors": 0, "errors": 0, "no_power": 1}
+
+
+def test_parasite_powered_readings_are_dropped():
+    # Main power just went and the load bus check hasn't seen it yet.
+    bus = FakeBus(*three())
+    t = TempSensors(bus)
+    t.start()
+    for sensor in bus.sensors:
+        sensor.vdd = False
+    fields = t.read()
+    assert fields == {"sensors": 0, "errors": 0, "parasitic": 3}
+
+
+def test_a_probe_with_a_broken_supply_wire_is_dropped_alone():
+    board, esc, water = three()
+    esc.vdd = False
+    t = TempSensors(FakeBus(board, esc, water))
+    for _ in range(3):
+        _, fields = cycle(t)
+    assert fields == {"board_c": 24.5, "water_c": -2.0625, "sensors": 2, "errors": 0,
+                      "parasitic": 1}
+    assert t.searches == 1

@@ -64,11 +64,14 @@ def _gps(m):
     return fields
 
 
+_TEMPS_COUNTS = ("sensors", "errors", "unassigned", "parasitic", "no_power")
+
+
 def _temps(m):
     # The DS18B20s, by role: board_c, esc_c, water_c. A sensor that didn't
     # answer is left out. Temperatures are always floats, so Influx's field
     # type doesn't depend on whether a reading happens to be whole.
-    fields = {k: int(v) for k, v in m.items() if k in ("sensors", "errors", "unassigned")}
+    fields = {k: int(v) for k, v in m.items() if k in _TEMPS_COUNTS}
     for k, v in m.items():
         if k.endswith("_c"):
             fields[k] = float(v)
