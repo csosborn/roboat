@@ -49,3 +49,18 @@ def test_status_carries_the_cpu_temperature():
     m = {"src": "status", "utc_ms": 1795199571330, "offset_s": 0, "state": "PiAlive",
          "lipo_v": 4.2, "cpu_temp_c": 24.3}
     assert to_point(m)["fields"]["cpu_temp_c"] == 24.3
+
+
+def test_temperatures_by_role():
+    m = {"src": "temps", "utc_ms": 1795199571330, "offset_s": 0, "board_c": 24.5,
+         "esc_c": 31, "water_c": -2.0625, "sensors": 3, "errors": 0}
+    p = to_point(m)
+    assert p["measurement"] == "temperature"
+    assert p["fields"] == {"board_c": 24.5, "esc_c": 31.0, "water_c": -2.0625,
+                           "sensors": 3, "errors": 0}
+    assert isinstance(p["fields"]["esc_c"], float)
+
+
+def test_temperatures_with_no_sensors_still_make_a_point():
+    p = to_point({"src": "temps", "sensors": 0, "errors": 4})
+    assert p["fields"] == {"sensors": 0, "errors": 4}

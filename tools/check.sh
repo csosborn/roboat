@@ -14,7 +14,8 @@ fi
 
 failed=0
 while IFS= read -r f; do
-    if ! out=$("$venv/bin/python" -m mpy_cross -o /dev/null "$f" 2>&1); then
+    # The RP2040's architecture, which viper and native code need.
+    if ! out=$("$venv/bin/python" -m mpy_cross -march=armv6m -o /dev/null "$f" 2>&1); then
         echo "mpy-cross rejected $f: $out" >&2
         failed=1
     fi

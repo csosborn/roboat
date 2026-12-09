@@ -22,6 +22,8 @@ from untimed import Untimed
 from pi_shutdown import PiShutdown
 from power_sense import (LipoSense, DieTemp, PiSupplyCheck, LIPO_PIN, CPU_TEMP_ADC,
                          PI_SUPPLY_GOOD_PIN)
+from ow_bus import OneWireBus
+from temp_sensors import TempSensors, CONVERT_MS
 
 try:
     from version import VERSION
@@ -40,6 +42,10 @@ MPPT_RX_PIN = 9
 IMU_ADDR = 0x4A
 
 STATUS_INTERVAL_MS = 60000
+# The DS18B20s on the 1-Wire bus (GPIO25). Each cycle costs about 12 ms per
+# sensor, with interrupts off for up to 1 ms at a time.
+TEMPS_INTERVAL_MS = 60000
+TEMPS_FIRST_MS = 5000
 # While the Pi isn't listening, store a snapshot of the latest readings this often.
 SNAPSHOT_INTERVAL_MS = 60000
 START_PI_INTERVAL_MS = 10000
@@ -152,6 +158,31 @@ def run():
 
     def schedule(delay_ms, fn):
         tasks.after(delay_ms, fn)
+
+    temps = TempSensors(OneWireBus())
+
+    def start_temps():
+        try:
+            started = temps.start()
+        except Exception:
+            temps.errors += 1
+            started = False
+        if started:
+            tasks.after(CONVERT_MS, read_temps)
+        else:
+            pi_link.send_update("temps", {"sensors": 0, "errors": temps.errors})
+
+    def read_temps():
+        # A temperature sensor fault must never take the firmware down.
+        try:
+            fields = temps.read()
+        except Exception:
+            temps.errors += 1
+            fields = {"sensors": 0, "errors": temps.errors}
+        pi_link.send_update("temps", fields)
+
+    tasks.after(TEMPS_FIRST_MS, start_temps)
+    tasks.every(TEMPS_INTERVAL_MS, start_temps)
 
     shutdown = PiShutdown()
 

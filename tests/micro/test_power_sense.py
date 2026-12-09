@@ -19,6 +19,18 @@ def test_lipo_reading_undoes_the_divider_and_averages():
     assert sense.volts() == pytest.approx(4.2 * ps.LIPO_CAL, abs=0.002)
 
 
+def test_first_lipo_reading_waits_for_the_pin_to_settle(monkeypatch):
+    slept = []
+    monkeypatch.setattr(ps.time, "ticks_ms", lambda: 1010)
+    monkeypatch.setattr(ps.time, "sleep_ms", slept.append)
+    code = round(2.0 / 3.3 * 65535)
+    sense = ps.LipoSense(FakeADC([code]), now_ms=1000)
+    sense.volts()
+    assert slept == [ps.LIPO_SETTLE_MS - 10]
+    sense.volts()
+    assert slept == [ps.LIPO_SETTLE_MS - 10]
+
+
 def test_die_temperature_follows_the_datasheet_slope():
     at_27 = round(0.706 / 3.3 * 65535)
     assert ps.DieTemp(FakeADC([at_27])).celsius() == pytest.approx(27, abs=0.1)
